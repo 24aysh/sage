@@ -22,6 +22,13 @@ OUTPUT_DIR ?=
 ISSUE_NUMBER ?= 17
 TEST_COMMAND ?= python3 -m unittest discover -v
 
+# Recipes load shell-format configuration only when they need operator settings.
+LOAD_ENV = if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi
+SANDBOX_CONFIG = $(LOAD_ENV); image="$(SANDBOX_IMAGE)"; \
+	if [[ -z "$$image" ]]; then image="$${SAGE_SANDBOX_IMAGE:-$(DEFAULT_SANDBOX_IMAGE)}"; fi
+REQUIRE_DOCKER = command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed." >&2; exit 1; }; \
+	docker info >/dev/null 2>&1 || { echo "ERROR: Docker daemon is not reachable." >&2; exit 1; }
+
 .PHONY: help env setup bootstrap github-smoke doctor github-doctor sandbox-build \
 	sandbox-smoke test github-test github-event-check actions-check \
 	compile check graph retrieval-build retrieval-preview \
@@ -30,49 +37,14 @@ TEST_COMMAND ?= python3 -m unittest discover -v
 	clean-runs clean-retrieval
 
 help: ## Show the available commands and variables.
-	@printf '%s\n' \
-		'Sage helper commands' \
-		'' \
-		'Getting started:' \
-		'  make github-smoke      Test branch/commit/draft-PR publication with no APIs.' \
-		'  make github-smoke REPO=... PATCH=... BASE_REF=...' \
-		'                        Test a saved patch against a local clone and Git remote.' \
-		'  make env              Create .env from .env.example (never overwrites).' \
-		'  make bootstrap        Install Python deps, build/smoke-test the sandbox, run doctor.' \
-		'  make doctor           Check tools, Docker, the sandbox image, and API-key setup.' \
-		'' \
-		'Development checks:' \
-		'  make setup            Sync the locked Python environment with uv.' \
-		'  make sandbox-build    Build the Docker sandbox image.' \
-		'  make sandbox-smoke    Verify tools inside the network-disabled sandbox.' \
-		'  make check            Run unit tests and compile the Python package.' \
-		'  make github-test      Run the offline GitHub integration checks.' \
-		'  make github-event-check EVENT=...  Classify an event fixture offline.' \
-		'  make actions-check     Validate action/workflow syntax and policy.' \
-		'  make github-doctor     Diagnose the installed GitHub workflow.' \
-		'  make graph             Print the compiled LangGraph Mermaid diagram.' \
-		'  make retrieval-build REPO=/absolute/path/to/repo' \
-		'                        Build or update the local repository index.' \
-		'  make retrieval-preview REPO=... ISSUE=... INDEX=...' \
-		'                        Print Issue-relevant context from a ready index.' \
-		'  make eval-retrieval REPO=... ISSUE=... ISSUE_COUNT=N GRAPH=...' \
-		'                        Evaluate retrieval noise before/after Jev filtering.' \
-		'  make clean-runs       Delete run contents while preserving .sage/runs.' \
-		'  make clean-retrieval' \
-		'                        Delete index contents while preserving .sage/retrieval.' \
-		'' \
-		'Run artifacts:' \
-		'  make run-status RUN_DIR=/absolute/path/to/run' \
-		'  make run-test RUN_DIR=... TEST_COMMAND="python3 -m unittest -v"' \
-		'' \
-		'Optional variables:' \
-		'  BASE_REF=HEAD                  Commit, branch, or tag to clone.' \
-		'  SANDBOX_IMAGE=custom:tag       Override the configured sandbox image.' \
-		'  ENV_FILE=.env                  Shell-format configuration file to load.' \
-		'  LANGSMITH_TRACING=true         Enable named hosted traces (requires API key).' \
-		'  LANGSMITH_PROJECT=sage-v2       Select the LangSmith project.' \
-		'' \
-		'See docs/testing.md for the current testing walkthrough.'
+	@printf '%s\n' 'Sage helper commands' ''
+	@awk 'BEGIN {FS = ":.*## "} /^[a-z][a-z-]*:.*## / {printf "  make %-19s %s\n", $$1, $$2}' "$(ROOT_DIR)/Makefile"
+	@printf '%s\n' '' \
+		'Arguments: REPO=... ISSUE=... INDEX_FILE=... INDEX=... GRAPH=... ISSUE_COUNT=N' \
+		'           RUN_DIR=... PATCH=... OUTPUT_DIR=... EVENT=... ISSUE_NUMBER=17' \
+		'Overrides: ENV_FILE=.env BASE_REF=HEAD SANDBOX_IMAGE=custom:tag' \
+		'           TEST_COMMAND="python3 -m unittest discover -v"' \
+		'' 'See docs/testing.md for command examples and configuration.'
 
 env: ## Create a local configuration file without overwriting an existing one.
 	@set -euo pipefail; \
@@ -120,99 +92,27 @@ github-smoke: ## Exercise production publication locally without model or networ
 	env LANGSMITH_TRACING=false UV_CACHE_DIR=/tmp/sage-publication-smoke-uv-cache \
 		uv run --project "$(AGENT_PROJECT)" sage "$${args[@]}"
 
-doctor: ## Check all prerequisites needed for a live solve.
+doctor: ## Check tools, Docker, image, and typed solve configuration without API calls.
 	@set -euo pipefail; \
 	cd "$(ROOT_DIR)"; \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
-	status=0; \
-	docker_ready=0; \
-	for tool in git uv docker; do \
-		if command -v "$$tool" >/dev/null 2>&1; then \
-			echo "OK: $$tool -> $$(command -v "$$tool")"; \
-		else \
-			echo "ERROR: $$tool is not installed or is not on PATH." >&2; \
-			status=1; \
-		fi; \
-	done; \
-	if command -v docker >/dev/null 2>&1; then \
-		if docker info >/dev/null 2>&1; then \
-			echo "OK: Docker daemon is reachable."; \
-			docker_ready=1; \
-		else \
-			echo "ERROR: Docker is installed, but its daemon is not reachable." >&2; \
-			status=1; \
-		fi; \
-	fi; \
-	image="$(SANDBOX_IMAGE)"; \
-	if [[ -z "$$image" ]]; then image="$${SAGE_SANDBOX_IMAGE:-$(DEFAULT_SANDBOX_IMAGE)}"; fi; \
-	if [[ "$$docker_ready" -eq 1 ]]; then \
-		if docker image inspect "$$image" >/dev/null 2>&1; then \
-			echo "OK: sandbox image exists ($$image)."; \
-		else \
-			echo "ERROR: sandbox image is missing ($$image). Run 'make sandbox-build'." >&2; \
-			status=1; \
-		fi; \
-	else \
-		echo "SKIP: sandbox image check requires a reachable Docker daemon."; \
-	fi; \
-	if [[ -n "$${OPENAI_API_KEY:-}" ]]; then \
-		echo "OK: OPENAI_API_KEY is configured (value hidden)."; \
-	else \
-		echo "ERROR: OPENAI_API_KEY is empty. Add it to $(ENV_FILE)." >&2; \
-		status=1; \
-	fi; \
-	langsmith_tracing="$${LANGSMITH_TRACING:-false}"; \
-	case "$${langsmith_tracing,,}" in \
-		1|true|yes|on) \
-			if [[ -n "$${LANGSMITH_API_KEY:-}" ]]; then \
-				echo "OK: LangSmith tracing is enabled (project configured; API key hidden)."; \
-			else \
-				echo "ERROR: LANGSMITH_API_KEY is required when LANGSMITH_TRACING=true." >&2; \
-				status=1; \
-			fi ;; \
-		0|false|no|off|'') echo "OK: LangSmith tracing is disabled." ;; \
-		*) echo "ERROR: LANGSMITH_TRACING must be true or false." >&2; status=1 ;; \
-	esac; \
-	for key_name in GEMINI_API_KEY; do \
-		if [[ -n "$${!key_name:-}" ]]; then \
-			echo "OK: $$key_name is configured (value hidden)."; \
-		else \
-		echo "ERROR: $$key_name is required." >&2; status=1; \
-		fi; \
-	done; \
-	if [[ "$${SAGE_GOOGLE_MODEL_CONTEXT_APPROVED:-true}" == "true" ]]; then \
-		echo "OK: Google model context use is explicitly acknowledged."; \
-	else \
-		echo "ERROR: SAGE_GOOGLE_MODEL_CONTEXT_APPROVED=true is required." >&2; status=1; \
-	fi; \
-	if [[ -x "$(ROOT_DIR)/$(AGENT_PROJECT)/.venv/bin/python" ]]; then \
-		python_version="$$($(ROOT_DIR)/$(AGENT_PROJECT)/.venv/bin/python --version 2>&1)"; \
-		echo "OK: backend environment exists ($$python_version)."; \
-	else \
-		echo "ERROR: backend environment is missing. Run 'make setup'." >&2; \
-		status=1; \
-	fi; \
-	exit "$$status"
+	$(SANDBOX_CONFIG); \
+	command -v uv >/dev/null 2>&1 || { echo "ERROR: uv is not installed. Run 'make setup'." >&2; exit 1; }; \
+	[[ -x "$(AGENT_PROJECT)/.venv/bin/python" ]] || { echo "ERROR: backend environment is missing. Run 'make setup'." >&2; exit 1; }; \
+	uv run --no-sync --project "$(AGENT_PROJECT)" sage doctor --sandbox-image "$$image"
 
 sandbox-build: ## Build the default or configured sandbox image.
 	@set -euo pipefail; \
 	cd "$(ROOT_DIR)"; \
-	command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed." >&2; exit 1; }; \
-	docker info >/dev/null 2>&1 || { echo "ERROR: Docker daemon is not reachable." >&2; exit 1; }; \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
-	image="$(SANDBOX_IMAGE)"; \
-	if [[ -z "$$image" ]]; then image="$${SAGE_SANDBOX_IMAGE:-$(DEFAULT_SANDBOX_IMAGE)}"; fi; \
+	$(REQUIRE_DOCKER); \
+	$(SANDBOX_CONFIG); \
 	echo "Building sandbox image: $$image"; \
 	docker build --tag "$$image" --file docker/sandbox/Dockerfile .
 
 sandbox-smoke: ## Start a disposable sandbox and verify its required tools.
 	@set -euo pipefail; \
 	cd "$(ROOT_DIR)"; \
-	command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed." >&2; exit 1; }; \
-	docker info >/dev/null 2>&1 || { echo "ERROR: Docker daemon is not reachable." >&2; exit 1; }; \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
-	image="$(SANDBOX_IMAGE)"; \
-	if [[ -z "$$image" ]]; then image="$${SAGE_SANDBOX_IMAGE:-$(DEFAULT_SANDBOX_IMAGE)}"; fi; \
+	$(REQUIRE_DOCKER); \
+	$(SANDBOX_CONFIG); \
 	docker image inspect "$$image" >/dev/null 2>&1 || { echo "ERROR: sandbox image is missing ($$image). Run 'make sandbox-build'." >&2; exit 1; }; \
 	docker run --rm \
 		--network none \
@@ -266,14 +166,14 @@ graph: ## Print Mermaid generated from the shared LangGraph tool loop.
 		pytest -c "$(AGENT_PROJECT)/pyproject.toml" -q -s \
 		"$(AGENT_PROJECT)/tests/agents/test_loop.py::test_compiled_graph_renders_expected_mermaid"
 
-clean-runs:
+clean-runs: ## Delete run contents while preserving .sage/runs.
 	@set -euo pipefail; \
 	directory="$(ROOT_DIR)/.sage/runs"; \
 	mkdir -p "$$directory"; \
 	find "$$directory" -mindepth 1 -delete; \
 	echo "Cleared $$directory (directory preserved)."
 
-clean-retrieval:
+clean-retrieval: ## Delete index contents while preserving .sage/retrieval.
 	@set -euo pipefail; \
 	directory="$(ROOT_DIR)/.sage/retrieval"; \
 	mkdir -p "$$directory"; \
@@ -289,7 +189,7 @@ retrieval-build: ## Build or update the repository index for REPO; INDEX_FILE is
 	fi; \
 	[[ -d "$(REPO)" ]] || { echo "ERROR: repository path does not exist: $(REPO)" >&2; exit 1; }; \
 	args=(retrieval build --repo "$(REPO)"); \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
+	$(LOAD_ENV); \
 	if [[ -n "$(INDEX_FILE)" ]]; then args+=(--index-file "$(INDEX_FILE)"); fi; \
 	env LANGSMITH_TRACING=false UV_CACHE_DIR=/tmp/sage-retrieval-uv-cache \
 		uv run --project "$(AGENT_PROJECT)" sage "$${args[@]}"
@@ -304,7 +204,7 @@ retrieval-preview: ## Preview Issue context; log Jev-retained files and discard 
 	fi; \
 	[[ -d "$(REPO)" ]] || { echo "ERROR: repository path does not exist: $(REPO)" >&2; exit 1; }; \
 	[[ -f "$(ISSUE)" ]] || { echo "ERROR: issue file does not exist: $(ISSUE)" >&2; exit 1; }; \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
+	$(LOAD_ENV); \
 	env LANGSMITH_TRACING=false UV_CACHE_DIR=/tmp/sage-retrieval-uv-cache \
 		uv run --project "$(AGENT_PROJECT)" sage retrieval retrieve \
 		--repo "$(REPO)" --issue-file "$(ISSUE)" --index-file "$(INDEX)"
@@ -317,7 +217,7 @@ eval-retrieval: ## Evaluate lexical/graph retrieval noise before and after Jev f
 		echo 'Use: make eval-retrieval REPO="/path/to/repo" ISSUE="/path/to/issues" ISSUE_COUNT=10 GRAPH="/path/to/graph.sqlite3"' >&2; \
 		exit 1; \
 	fi; \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
+	$(LOAD_ENV); \
 	args=(--repo "$(REPO)" --issues-dir "$(ISSUE)" --issue-count "$(ISSUE_COUNT)" --graph "$(GRAPH)"); \
 	if [[ -n "$(OUTPUT_DIR)" ]]; then args+=(--output-dir "$(OUTPUT_DIR)"); fi; \
 	env LANGSMITH_TRACING=false UV_CACHE_DIR=/tmp/sage-retrieval-eval-uv-cache \
@@ -358,11 +258,8 @@ run-test: ## Run TEST_COMMAND against a completed candidate inside a fresh sandb
 	fi; \
 	run_dir="$(RUN_DIR)"; \
 	workspace="$$(cd "$$run_dir/repo" 2>/dev/null && pwd -P)" || { echo "ERROR: run workspace does not exist: $$run_dir/repo" >&2; exit 1; }; \
-	command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is not installed." >&2; exit 1; }; \
-	docker info >/dev/null 2>&1 || { echo "ERROR: Docker daemon is not reachable." >&2; exit 1; }; \
-	if [[ -f "$(ENV_PATH)" ]]; then set -a; source "$(ENV_PATH)"; set +a; fi; \
-	image="$(SANDBOX_IMAGE)"; \
-	if [[ -z "$$image" ]]; then image="$${SAGE_SANDBOX_IMAGE:-$(DEFAULT_SANDBOX_IMAGE)}"; fi; \
+	$(REQUIRE_DOCKER); \
+	$(SANDBOX_CONFIG); \
 	docker image inspect "$$image" >/dev/null 2>&1 || { echo "ERROR: sandbox image is missing ($$image)." >&2; exit 1; }; \
 	echo "Running in $$image: $(TEST_COMMAND)"; \
 	docker run --rm \

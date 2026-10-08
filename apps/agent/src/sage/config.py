@@ -61,29 +61,43 @@ class JevSettings(BaseModel):
     @classmethod
     def from_env(cls, values: Mapping[str, str] | None = None) -> JevSettings:
         values = os.environ if values is None else values
-        retired = ("SAGE_JEV_NAVIGATION_POLICY", "SAGE_JEV_MAX_FOLLOWUP_ACTIONS",
-                   "SAGE_JEV_RUN_WAIT_SECONDS", "SAGE_JEV_READ_PROBABILITY_THRESHOLD",
-                   "SAGE_JEV_SEARCH_PROBABILITY_THRESHOLD", "SAGE_JEV_GRAPH_PROBABILITY_THRESHOLD",
-                   "SAGE_JEV_ACTION_CONFIDENCE_THRESHOLD")
-        if values.get("SAGE_JEV_NAVIGATION_MODE", "off") != "off" and any(values.get(key, "").strip() for key in retired):
-            raise ConfigurationError("Old Jev navigation settings are retired; remove policy/action thresholds and use SAGE_JEV_RELEVANCE_SCORE_THRESHOLD and SAGE_JEV_RELEVANCE_CONFIDENCE_THRESHOLD.")
+        retired = (
+            "SAGE_JEV_NAVIGATION_POLICY", "SAGE_JEV_MAX_FOLLOWUP_ACTIONS",
+            "SAGE_JEV_RUN_WAIT_SECONDS", "SAGE_JEV_READ_PROBABILITY_THRESHOLD",
+            "SAGE_JEV_SEARCH_PROBABILITY_THRESHOLD", "SAGE_JEV_GRAPH_PROBABILITY_THRESHOLD",
+            "SAGE_JEV_ACTION_CONFIDENCE_THRESHOLD",
+        )
+        if values.get("SAGE_JEV_NAVIGATION_MODE", "off") != "off" and any(
+            values.get(key, "").strip() for key in retired
+        ):
+            raise ConfigurationError(
+                "Old Jev navigation settings are retired; remove policy/action thresholds "
+                "and use SAGE_JEV_RELEVANCE_SCORE_THRESHOLD and "
+                "SAGE_JEV_RELEVANCE_CONFIDENCE_THRESHOLD."
+            )
         try:
-            return cls(mode=values.get("SAGE_JEV_NAVIGATION_MODE", "off"),
+            return cls(
+                mode=values.get("SAGE_JEV_NAVIGATION_MODE", "off"),
                 api_key=values.get("TYPESAFE_API_KEY"),
                 model=values.get("SAGE_JEV_MODEL", "jev-1.13.0"),
                 timeout_seconds=values.get("SAGE_JEV_TIMEOUT_SECONDS", "2"),
                 score_threshold=values.get("SAGE_JEV_RELEVANCE_SCORE_THRESHOLD", "2.0"),
                 confidence_threshold=values.get("SAGE_JEV_RELEVANCE_CONFIDENCE_THRESHOLD", ".5"),
-                log_input=_parse_bool(values.get("SAGE_JEV_LOG_INPUT", "true"), name="SAGE_JEV_LOG_INPUT"),
-                capture=_parse_bool(values.get("SAGE_JEV_CAPTURE", "false"), name="SAGE_JEV_CAPTURE"))
-        except (ValueError, ValidationError):
-            raise ConfigurationError("Invalid Jev settings; check mode, key, relevance thresholds and timeout.") from None
+                log_input=_parse_bool(
+                    values.get("SAGE_JEV_LOG_INPUT", "true"), name="SAGE_JEV_LOG_INPUT",
+                ),
+                capture=_parse_bool(
+                    values.get("SAGE_JEV_CAPTURE", "false"), name="SAGE_JEV_CAPTURE",
+                ),
+            )
+        except ValidationError as error:
+            raise ConfigurationError(f"Invalid Jev settings: {error}") from None
 
 
 class Settings(BaseModel):
     """Trusted controller settings loaded from the host environment."""
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
 
     jev: JevSettings = Field(default_factory=JevSettings)
 
@@ -192,9 +206,7 @@ class Settings(BaseModel):
                 ).strip(),
                 max_turns=values.get("SAGE_MAX_TURNS", "30"),
                 runs_dir=values.get("SAGE_RUNS_DIR", ".sage/runs"),
-                sandbox_image=values.get(
-                    "SAGE_SANDBOX_IMAGE", "sage-sandbox:v2"
-                ),
+                sandbox_image=values.get("SAGE_SANDBOX_IMAGE") or "sage-sandbox:v2",
                 command_timeout_seconds=values.get(
                     "SAGE_COMMAND_TIMEOUT_SECONDS", "60"
                 ),
@@ -232,8 +244,13 @@ class Settings(BaseModel):
                     "SAGE_MAX_VERIFICATION_LOG_CHARS", "24000"
                 ),
                 verification_commands=verification_commands,
-                verification_preflight=_parse_bool(values.get("SAGE_VERIFICATION_PREFLIGHT", "false"), name="SAGE_VERIFICATION_PREFLIGHT"),
-                verification_preflight_dependencies=json.loads(values.get("SAGE_VERIFICATION_PREFLIGHT_DEPENDENCIES_JSON", "[]")),
+                verification_preflight=_parse_bool(
+                    values.get("SAGE_VERIFICATION_PREFLIGHT", "false"),
+                    name="SAGE_VERIFICATION_PREFLIGHT",
+                ),
+                verification_preflight_dependencies=json.loads(
+                    values.get("SAGE_VERIFICATION_PREFLIGHT_DEPENDENCIES_JSON", "[]")
+                ),
             )
         except (ValidationError, json.JSONDecodeError) as error:
             raise ConfigurationError(f"Invalid Sage configuration: {error}") from error

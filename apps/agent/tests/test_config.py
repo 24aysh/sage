@@ -1,4 +1,7 @@
+import traceback
+
 import pytest
+from pydantic import ValidationError
 
 from sage.config import (
     DEFAULT_REVIEWER_MODEL,
@@ -6,6 +9,44 @@ from sage.config import (
     Settings,
 )
 from sage.errors import ConfigurationError
+
+
+def test_direct_settings_validation_does_not_expose_credential_input() -> None:
+    with pytest.raises(ValidationError) as caught:
+        Settings(openai_api_key="sk-X", langsmith_tracing=True)
+    assert "sk-X" not in str(caught.value)
+
+
+def test_invalid_settings_do_not_expose_credentials_in_tracebacks() -> None:
+    secrets = {"OPENAI_API_KEY": "private-openai", "GEMINI_API_KEY": "private-gemini"}
+    with pytest.raises(ConfigurationError, match="LANGSMITH_API_KEY") as caught:
+        Settings.from_env({**secrets, "LANGSMITH_TRACING": "true"})
+    rendered = "".join(traceback.format_exception(caught.value))
+    assert all(secret not in rendered for secret in secrets.values())
+
+
+@pytest.mark.parametrize("value", ["true", "1", "yes", "on", " TRUE "])
+def test_settings_accepts_documented_boolean_forms(value: str) -> None:
+    settings = Settings.from_env({
+        "OPENAI_API_KEY": "test", "GEMINI_API_KEY": "test",
+        "SAGE_GOOGLE_MODEL_CONTEXT_APPROVED": value,
+    })
+    assert settings.google_model_context_approved
+
+
+def test_legacy_context_budget_is_a_fallback_only() -> None:
+    values = {"OPENAI_API_KEY": "test", "GEMINI_API_KEY": "test",
+              "SAGE_LEGION_INITIAL_CONTEXT_CHARS": "3000"}
+    assert Settings.from_env(values).retrieval_initial_context_chars == 3000
+    values["SAGE_RETRIEVAL_INITIAL_CONTEXT_CHARS"] = "5000"
+    assert Settings.from_env(values).retrieval_initial_context_chars == 5000
+
+
+def test_empty_sandbox_image_matches_make_default() -> None:
+    settings = Settings.from_env({
+        "OPENAI_API_KEY": "test", "GEMINI_API_KEY": "test", "SAGE_SANDBOX_IMAGE": "",
+    })
+    assert settings.sandbox_image == "sage-sandbox:v2"
 
 
 def test_settings_loads_all_supported_environment_values() -> None:

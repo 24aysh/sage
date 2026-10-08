@@ -76,6 +76,9 @@ Configure non-secret GitHub settings in the workflow's top-level `env:` block.
 See [GitHub publication and installation](docs/testing.md#github-publication-and-installation)
 for permissions, optional settings, and validation commands.
 
+After setup, `make doctor` checks the local tools, sandbox image, and the same
+typed configuration used by a solve, without making model or API calls.
+
 ## Local solve
 
 ```bash
