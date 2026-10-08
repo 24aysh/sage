@@ -5,15 +5,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import shutil
-import subprocess
 from pathlib import Path
 
 from sage.cli.output import _render_result
-from sage.composition import build_orchestrator, build_retrieval_service
+from sage.cli.doctor import check_docker_command
+from sage.composition import build_orchestrator, build_retrieval_service, build_solve_runner
 from sage.config import Settings
 from sage.domain.solve import SolveOutcome, SolveRequest
 from sage.errors import ConfigurationError
-from sage.workflows.solve import solve_issue
 
 
 def add_parser(subparsers: argparse._SubParsersAction) -> argparse.ArgumentParser:
@@ -46,19 +45,12 @@ def _run_local_solve(arguments: argparse.Namespace) -> int:
     effective_image = request.sandbox_image or settings.sandbox_image
     _validate_prerequisites(request, settings, sandbox_image=effective_image)
     orchestrator = build_orchestrator(settings)
-    if request.index_file is not None:
-        result = asyncio.run(
-            solve_issue(
-                request,
-                orchestrator,
-                settings,
-                retrieval_service=build_retrieval_service(),
-                on_interrupted=lambda partial: _render_result(partial, model=settings.solver_model),
-            )
-        )
-    else:
-        result = asyncio.run(solve_issue(request, orchestrator, settings,
-            on_interrupted=lambda partial: _render_result(partial, model=settings.solver_model)))
+    solve = build_solve_runner()
+    result = asyncio.run(solve(
+        request, orchestrator, settings,
+        retrieval_service=build_retrieval_service() if request.index_file is not None else None,
+        on_interrupted=lambda partial: _render_result(partial, model=settings.solver_model),
+    ))
     _render_result(
         result,
         model=settings.solver_model,
@@ -85,11 +77,11 @@ def _validate_prerequisites(
     if shutil.which("docker") is None:
         raise ConfigurationError("Docker executable was not found.")
 
-    _check_docker_command(
+    check_docker_command(
         ["docker", "info", "--format", "{{.ServerVersion}}"],
         failure_message="Docker daemon is not reachable.",
     )
-    _check_docker_command(
+    check_docker_command(
         ["docker", "image", "inspect", sandbox_image],
         failure_message=f"Docker sandbox image does not exist: {sandbox_image}",
     )
@@ -99,18 +91,3 @@ def _validate_prerequisites(
         raise ConfigurationError(
             f"Runs directory cannot be created: {settings.runs_dir}"
         ) from error
-
-
-def _check_docker_command(command: list[str], *, failure_message: str) -> None:
-    try:
-        result = subprocess.run(
-            command,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
-        raise ConfigurationError(failure_message) from error
-    if result.returncode != 0:
-        raise ConfigurationError(failure_message)

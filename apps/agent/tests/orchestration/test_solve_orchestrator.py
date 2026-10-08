@@ -5,6 +5,7 @@ from dataclasses import replace
 import asyncio
 import logging
 import subprocess
+import threading
 from types import SimpleNamespace
 from pathlib import Path
 from typing import Any, Callable
@@ -17,7 +18,7 @@ from sage.agents.reviewer import ReviewerAgent
 from sage.agents.solver import SolverAgent, SolverPlanSession
 from sage.agents.prompts import REVIEWER_INSTRUCTIONS, SOLVER_INSTRUCTIONS
 from sage.artifacts.store import RunArtifacts
-from sage.config import Settings
+from sage.config import ConfiguredVerificationCommand, Settings
 from sage.domain.review import (
     CriterionResult,
     ReviewFailureType,
@@ -123,9 +124,11 @@ class ReviewerProvider:
         )
 
 
+@pytest.mark.parametrize("verification_repair", [False, True])
 def test_solver_and_reviewer_complete_two_feedback_repairs(
     tmp_path: Path,
     caplog,
+    verification_repair: bool,
 ) -> None:
     caplog.set_level(logging.INFO)
     workspace, base_sha = _repository(tmp_path)
@@ -138,6 +141,14 @@ def test_solver_and_reviewer_complete_two_feedback_repairs(
         run_deadline_seconds=600,
         finalization_reserve_seconds=60,
     )
+    if verification_repair:
+        settings = settings.model_copy(update={"verification_commands": (
+            ConfiguredVerificationCommand(
+                id="candidate-value",
+                command=("python3 -c 'from pathlib import Path; "
+                         "assert Path(\"app.py\").read_text() != \"value = 2\\n\"'"),
+            ),
+        )})
     solver = BindingModel(
         [
             [
@@ -199,6 +210,8 @@ def test_solver_and_reviewer_complete_two_feedback_repairs(
             ),
         ]
     )
+    if verification_repair:
+        reviewer.reviews.pop(0)
     prepared = PreparedRun(
         run_id="solve-test",
         source_repo=workspace,
@@ -235,16 +248,21 @@ def test_solver_and_reviewer_complete_two_feedback_repairs(
     assert (workspace / "app.py").read_text(encoding="utf-8") == "value = 4\n"
     assert result.provenance is not None
     assert result.provenance.solver_sessions == 3
-    assert result.provenance.review_cycles == 3
-    assert [(t.role.value, t.stage) for t in result.provenance.agent_timings] == [
+    review_count = 2 if verification_repair else 3
+    assert result.provenance.review_cycles == review_count
+    expected_timings = [
         ("solver", "solver"), ("reviewer", "review"),
         ("solver", "solver-repair"), ("reviewer", "rereview"),
         ("solver", "solver-repair"), ("reviewer", "rereview"),
     ]
+    if verification_repair:
+        expected_timings.pop(1)
+        expected_timings[2] = ("reviewer", "review")
+    assert [(t.role.value, t.stage) for t in result.provenance.agent_timings] == expected_timings
     assert all(t.duration_ms >= 0 for t in result.provenance.agent_timings)
     assert len(result.provenance.calls) > 6
-    assert len(reviewer.messages) == 3
-    assert reviewer.system_messages == [REVIEWER_INSTRUCTIONS] * 3
+    assert len(reviewer.messages) == review_count
+    assert reviewer.system_messages == [REVIEWER_INSTRUCTIONS] * review_count
     assert solver.inputs
     assert all(messages[0].content == SOLVER_INSTRUCTIONS for messages in solver.inputs)
     assert "Change app.py" in reviewer.messages[0]
@@ -253,11 +271,50 @@ def test_solver_and_reviewer_complete_two_feedback_repairs(
     assert all("admission" not in message.lower() for message in reviewer.messages)
     assert (prepared.run_dir / "solver-plan.json").is_file()
     assert (prepared.run_dir / "solver-final.json").is_file()
-    assert (prepared.run_dir / "reviews/03.json").is_file()
+    assert (prepared.run_dir / f"reviews/{review_count:02d}.json").is_file()
     assert not any(path.name.startswith("admission") for path in prepared.run_dir.iterdir())
     assert "Solver: activity" in caplog.text
     assert "Reviewer: activity" in caplog.text
     assert "Admission:" not in caplog.text
+
+
+@pytest.mark.parametrize("failure_source", ["verification", "review"])
+def test_unchanged_candidate_and_failure_stop_repairs(tmp_path, failure_source):
+    workspace, base_sha = _repository(tmp_path)
+    settings = Settings(openai_api_key="test", verification_commands=(
+        ConfiguredVerificationCommand(id="required-check", command="python3 -c 'raise SystemExit(1)'"),
+    ) if failure_source == "verification" else ())
+    solver = BindingModel([
+        [
+            _tool("save_plan", _plan_args(), "plan"),
+            _tool("replace_text", {
+                "path": "app.py", "old_text": "value = 1", "new_text": "value = 2",
+            }, "edit"),
+            _final("Initial candidate"),
+        ],
+        [_final("Candidate still needs work")],
+    ])
+    reviewer = ReviewerProvider([_failed_review("Still incorrect")] * 2)
+    prepared = PreparedRun(
+        run_id="stalled-test", source_repo=workspace, run_dir=tmp_path / "run",
+        workspace_dir=workspace, base_ref="HEAD", base_sha=base_sha,
+    )
+    repository = Repository(workspace_root=workspace, sandbox=LocalSandbox(workspace), settings=settings)
+    orchestrator = SolveOrchestrator(
+        solver=SolverAgent(settings=settings, model=solver),
+        reviewer=ReviewerAgent(settings=settings), reviewer_provider=reviewer,
+    )
+    result = asyncio.run(orchestrator.solve(
+        issue_text="Fix the value", context=SolveContext(
+            prepared_run=prepared, repository=repository, settings=settings,
+            artifacts=RunArtifacts(prepared.run_dir),
+        ),
+    ))
+    expected = (SolveOutcome.VERIFICATION_FAILED if failure_source == "verification"
+                else SolveOutcome.REVIEW_FAILED)
+    assert result.outcome is expected
+    assert result.provenance.solver_sessions == 2
+    assert result.provenance.review_cycles == (0 if failure_source == "verification" else 2)
 
 
 def test_solver_uses_retrieval_locator_then_verifies_current_source(tmp_path: Path) -> None:
@@ -379,6 +436,66 @@ def test_relevance_filter_closes_on_error_and_cancellation(tmp_path, error):
     with pytest.raises(type(error)):
         asyncio.run(orchestrator.solve(issue_text="Fix it", context=context))
     assert closed == [True]
+
+
+def test_shared_orchestrator_verifies_concurrent_runs_with_isolated_state(tmp_path):
+    barrier = threading.Barrier(2)
+    verified = []
+    settings = Settings(openai_api_key="test", gemini_api_key="test")
+    contexts = []
+
+    class ConcurrentSandbox(LocalSandbox):
+        def exec(self, command, **kwargs):
+            if command == "git diff --check HEAD --":
+                # Both verification passes must make progress on the same event loop.
+                barrier.wait(timeout=5)
+                verified.append(self.workspace)
+            return super().exec(command, **kwargs)
+
+    for name in ("first", "second"):
+        root = tmp_path / name
+        root.mkdir()
+        workspace, sha = _repository(root)
+        prepared = PreparedRun(run_id=name, source_repo=workspace, run_dir=root / "run",
+            workspace_dir=workspace, base_ref="HEAD", base_sha=sha)
+        prepared.run_dir.mkdir()
+        contexts.append(SolveContext(
+            prepared_run=prepared, settings=settings, artifacts=RunArtifacts(prepared.run_dir),
+            repository=Repository(workspace_root=workspace,
+                sandbox=ConcurrentSandbox(workspace), settings=settings),
+        ))
+
+    model = BindingModel([
+        [_tool("save_plan", _plan_args(), "plan"),
+         _tool("replace_text", {"path": "app.py", "old_text": "value = 1",
+             "new_text": "value = 2", "expected_occurrences": 1}, "edit"),
+         _final("Fixed.")]
+        for _ in contexts
+    ])
+    review = ReviewResult(verdict=ReviewVerdict.PASS, confidence=0.99,
+        criterion_results=(CriterionResult(criterion_id="value", satisfied=True, evidence="Diff checked."),))
+    orchestrator = SolveOrchestrator(
+        solver=SolverAgent(settings=settings, model=model),
+        reviewer=ReviewerAgent(settings=settings),
+        reviewer_provider=ReviewerProvider([review, review]),
+    )
+
+    async def scenario():
+        return await asyncio.gather(*(
+            orchestrator.solve(issue_text="Change app.py to two.", context=context)
+            for context in contexts
+        ))
+
+    results = asyncio.run(scenario())
+    assert set(verified) == {context.prepared_run.workspace_dir for context in contexts}
+    for context, result in zip(contexts, results, strict=True):
+        assert result.outcome is SolveOutcome.COMPLETED
+        assert result.provenance.solver_sessions == 1
+        assert result.provenance.review_cycles == 1
+        assert len(result.provenance.calls) == 4
+        assert (context.prepared_run.workspace_dir / "app.py").read_text() == "value = 2\n"
+        assert (context.prepared_run.run_dir / "reviews/01.json").is_file()
+        assert not (context.prepared_run.run_dir / "reviews/02.json").exists()
 
 
 def _repository(tmp_path: Path) -> tuple[Path, str]:

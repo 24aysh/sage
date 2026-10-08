@@ -13,7 +13,7 @@ from pydantic import BaseModel
 
 from sage.agents.loop import build_graph as build_tool_graph
 from sage.agents.loop import recursion_limit
-from sage.harness.context.run import SolverContext
+from sage.harness.context.run import SolverContext, run_blocking
 from sage.harness.context.packets import prepare_solver_message
 from sage.agents.prompts import SOLVER_INSTRUCTIONS
 from sage.harness.context.tools import (
@@ -56,7 +56,9 @@ class SolverAgent:
         plans: SolverPlanSession,
         calls: ModelCalls,
     ) -> SolverFinalResult:
-        message = prepare_solver_message(message, stage=stage, context=context)
+        message = await run_blocking(
+            prepare_solver_message, message, stage=stage, context=context,
+        )
         parsed = await self._run_graph(
             stage=stage,
             message=message,

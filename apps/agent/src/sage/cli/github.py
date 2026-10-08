@@ -7,7 +7,7 @@ import asyncio
 import os
 from pathlib import Path
 
-from sage.composition import build_retrieval_service, build_orchestrator
+from sage.composition import build_retrieval_service, build_orchestrator, build_solve_runner
 from sage.config import Settings
 from sage.errors import GitHubConfigurationError
 from sage.integrations.github.client import RestGitHubClient
@@ -123,6 +123,7 @@ def _run_github_solve(arguments: argparse.Namespace) -> int:
             orchestrator_factory=build_orchestrator,
             settings_factory=lambda: Settings.from_env(environment),
             retrieval_service_factory=build_retrieval_service,
+            solve_runner=build_solve_runner(),
         )
     )
     print(f"GitHub solve outcome: {result.outcome.value}")

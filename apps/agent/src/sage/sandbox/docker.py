@@ -24,6 +24,7 @@ class DockerSandbox:
         self._default_timeout = settings.command_timeout_seconds
         self._container_name = f"sage-{prepared_run.run_id}"
         self._running = False
+        self._cleanup_needed = False
 
     @property
     def container_name(self) -> str:
@@ -68,7 +69,12 @@ class DockerSandbox:
             "sleep",
             "infinity",
         ]
-        completed = _run_docker(command, timeout_seconds=30)
+        # Docker may create the named container before its CLI fails or is interrupted.
+        self._cleanup_needed = True
+        try:
+            completed = _run_docker(command, timeout_seconds=30)
+        except subprocess.TimeoutExpired as error:
+            raise SandboxError("Docker sandbox startup timed out; container state is unknown.") from error
         if completed.returncode != 0:
             detail = completed.stderr.strip() or completed.stdout.strip()
             raise SandboxError(f"Unable to start Docker sandbox: {detail}")
@@ -135,7 +141,7 @@ class DockerSandbox:
         )
 
     def stop(self) -> None:
-        if not self._running:
+        if not self._cleanup_needed:
             return
 
         self._running = False
@@ -144,7 +150,7 @@ class DockerSandbox:
                 ["docker", "rm", "--force", self._container_name],
                 timeout_seconds=30,
             )
-        except SandboxError as error:
+        except (SandboxError, subprocess.TimeoutExpired) as error:
             logger.warning(
                 "sandbox cleanup failed",
                 extra={"container": self._container_name, "error": str(error)},
@@ -159,6 +165,7 @@ class DockerSandbox:
                 },
             )
             return
+        self._cleanup_needed = False
         logger.info("sandbox stopped", extra={"container": self._container_name})
 
 

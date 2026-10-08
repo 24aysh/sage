@@ -80,10 +80,11 @@ def test_non_publishable_partial_diff_returns_exit_two(
     monkeypatch.setattr(solve, "_validate_prerequisites", lambda *args, **kwargs: None)
     monkeypatch.setattr(solve, "build_orchestrator", lambda value: object())
 
-    async def fake_solve(request, orchestrator, effective_settings, *, on_interrupted):
+    async def fake_solve(request, orchestrator, effective_settings, *, on_interrupted, retrieval_service=None):
+        assert retrieval_service is None
         return result
 
-    monkeypatch.setattr(solve, "solve_issue", fake_solve)
+    monkeypatch.setattr(solve, "build_solve_runner", lambda: fake_solve)
     arguments = _build_parser().parse_args(
         [
             "solve",
@@ -179,7 +180,7 @@ def test_retrieval_solve_injects_service_and_reports_comparable_usage(
         assert retrieval_service is service
         return result
 
-    monkeypatch.setattr(solve, "solve_issue", fake_solve)
+    monkeypatch.setattr(solve, "build_solve_runner", lambda: fake_solve)
     arguments = _build_parser().parse_args(
         [
             "solve",
@@ -250,7 +251,7 @@ def test_sigint_prints_partial_run_summary_and_preserves_cleanup(tmp_path, with_
         cli._validate_prerequisites = lambda *args, **kwargs: None
         cli.build_orchestrator = lambda settings: Engine()
         cli._retrieval_service = lambda arguments: None
-        cli.solve_issue = lambda *args, **kwargs: workflow.solve_issue(*args, **kwargs,
+        cli.build_solve_runner = lambda: lambda *args, **kwargs: workflow.solve_issue(*args, **kwargs,
             sandbox_factory=lambda *args: Sandbox(), repository_factory=lambda *args: object())
         arguments = ["solve", "--repo", str(root), "--issue-file", str(issue)]
         if sys.argv[2] == "retrieval":

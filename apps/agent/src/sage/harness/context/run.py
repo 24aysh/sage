@@ -1,10 +1,14 @@
-"""Explicit run-scoped dependencies for solve coordination."""
+"""Run-scoped dependencies and ownership of in-flight capability work."""
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextvars import copy_context
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, Any
+from functools import partial
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar
 
 from sage.domain.solve import AgentFinalOutput, PreparedRun
 
@@ -13,6 +17,46 @@ if TYPE_CHECKING:
     from sage.config import Settings
     from sage.harness.retrieval.session import RetrievalSession
     from sage.repository.service import Repository
+
+Parameters = ParamSpec("Parameters")
+Result = TypeVar("Result")
+
+
+async def finish_in_flight(operation: Awaitable[Result]) -> Result:
+    """Drain an already-started capability before propagating caller cancellation.
+
+    Cancelling an executor future cannot stop its thread. Returning early would
+    let that thread use resources after workflow cleanup. Operations must retain
+    their own timeouts; repeated cancellation must not bypass this ownership.
+    Model calls should remain directly cancellable and do not use this boundary.
+    """
+    future = asyncio.ensure_future(operation)
+    try:
+        return await asyncio.shield(future)
+    except asyncio.CancelledError:
+        while not future.done():
+            try:
+                await asyncio.shield(future)
+            except asyncio.CancelledError:
+                continue
+            except BaseException:
+                # Consume worker failures below, preserving the caller's cancellation.
+                break
+        if not future.cancelled():
+            future.exception()
+        raise
+
+
+async def run_blocking(
+    operation: Callable[Parameters, Result],
+    *args: Parameters.args,
+    **kwargs: Parameters.kwargs,
+) -> Result:
+    """Run a synchronous capability off-loop with trace context and safe cleanup."""
+    future = asyncio.get_running_loop().run_in_executor(
+        None, copy_context().run, partial(operation, *args, **kwargs),
+    )
+    return await finish_in_flight(future)
 
 
 @dataclass(frozen=True)

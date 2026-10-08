@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
@@ -51,7 +51,7 @@ from sage.integrations.github.status import (
 )
 from sage.harness.context.run import SolveEngine
 from sage.repository.host_git import run_git
-from sage.workflows.solve import solve_issue
+from sage.workflows.solve import RetrievalServiceFactory, SolveRunner
 
 logger = logging.getLogger(__name__)
 
@@ -103,20 +103,6 @@ class Publisher(Protocol):
 
 SettingsFactory = Callable[[], Settings]
 OrchestratorFactory = Callable[[Settings], SolveEngine]
-RetrievalServiceFactory = Callable[[], object]
-
-
-class SolveRunner(Protocol):
-    """Injected solve boundary with the production retrieval dependency."""
-
-    def __call__(
-        self,
-        request: SolveRequest,
-        orchestrator: SolveEngine,
-        settings: Settings,
-        *,
-        retrieval_service: object | None = None,
-    ) -> Awaitable[SolveResult]: ...
 
 
 async def run_github_issue(
@@ -131,8 +117,8 @@ async def run_github_issue(
     status_comment_id: int,
     orchestrator_factory: OrchestratorFactory,
     retrieval_service_factory: RetrievalServiceFactory,
+    solve_runner: SolveRunner,
     settings_factory: SettingsFactory = Settings.from_env,
-    solve_runner: SolveRunner = solve_issue,
     publisher: Publisher = publish_solve_result,
 ) -> GitHubWorkflowResult:
     """Reauthorize, solve at the event SHA, publish, and report one invocation."""

@@ -1,8 +1,11 @@
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from sage.config import Settings
 from sage.domain.solve import PreparedRun
+from sage.errors import SandboxError
 from sage.sandbox.docker import DockerSandbox
 
 
@@ -116,6 +119,51 @@ def test_docker_sandbox_enforces_timeout_inside_container(
         "3s",
     ]
     assert result.timed_out is True
+
+
+@pytest.mark.parametrize("failure", ["timeout", "interruption", "nonzero"])
+def test_failed_start_still_removes_possibly_created_container(tmp_path, monkeypatch, failure):
+    commands = []
+
+    def run(command, *, timeout_seconds):
+        commands.append(command)
+        if command[1] == "run":
+            if failure == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout_seconds)
+            if failure == "interruption":
+                raise KeyboardInterrupt()
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="failed")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("sage.sandbox.docker._run_docker", run)
+    sandbox = DockerSandbox(prepared_run=_prepared_run(tmp_path, tmp_path), settings=Settings(openai_api_key="test"))
+    with pytest.raises(KeyboardInterrupt if failure == "interruption" else SandboxError):
+        try:
+            sandbox.start()
+        finally:
+            sandbox.stop()
+    assert [command[1] for command in commands] == ["run", "rm"]
+    sandbox.stop()
+    assert len(commands) == 2
+
+
+def test_cleanup_timeout_is_reported_and_can_be_retried(tmp_path, monkeypatch, caplog):
+    commands = []
+
+    def run(command, *, timeout_seconds):
+        commands.append(command)
+        if len(commands) == 2:
+            raise subprocess.TimeoutExpired(command, timeout_seconds)
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr("sage.sandbox.docker._run_docker", run)
+    sandbox = DockerSandbox(prepared_run=_prepared_run(tmp_path, tmp_path), settings=Settings(openai_api_key="test"))
+    sandbox.start()
+    sandbox.stop()
+    assert "sandbox cleanup failed" in caplog.text
+    sandbox.stop()
+    sandbox.stop()
+    assert [command[1] for command in commands] == ["run", "rm", "rm"]
 
 
 def _prepared_run(tmp_path: Path, workspace: Path) -> PreparedRun:

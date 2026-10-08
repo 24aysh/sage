@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,46 @@ TEST_INSTRUCTIONS = "Use the provided tools and return a structured result."
 
 class LoopResult(BaseModel):
     summary: str
+
+
+def test_cancellation_waits_for_active_tool_before_returning(tmp_path):
+    release = threading.Event()
+    candidate = tmp_path / "candidate.txt"
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        @tool
+        def edit_candidate() -> str:
+            """Edit the test candidate after the caller releases the operation."""
+            loop.call_soon_threadsafe(started.set)
+            assert release.wait(3)
+            candidate.write_text("finished")
+            return "edited"
+
+        model = ScriptedModel([AIMessage(content="", tool_calls=[
+            {"name": "edit_candidate", "args": {}, "id": "edit-1"},
+        ])])
+        graph = build_graph(model=model, tools=[edit_candidate], max_turns=3,
+            instructions=TEST_INSTRUCTIONS, output_schema=LoopResult,
+            graph_name="cancel_tool", role_name="Test")
+        task = asyncio.create_task(graph.ainvoke({"messages": [], "model_turns": 0}))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=0.05)
+            assert not done, "Graph returned while a tool could still mutate the candidate"
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert candidate.read_text() == "finished"
+            assert len(model.inputs) == 1
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
 
 
 finalize = build_finalize_node(LoopResult)

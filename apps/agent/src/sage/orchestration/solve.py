@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import replace
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -27,7 +26,7 @@ from sage.orchestration.candidate import (
     ensure_candidate_unchanged,
     review_fingerprint,
 )
-from sage.harness.context.run import SolveContext
+from sage.harness.context.run import SolveContext, run_blocking
 from sage.orchestration.validation import (
     failure_terminal,
     review_failure_terminal,
@@ -101,7 +100,7 @@ class SolveOrchestrator:
             artifacts=artifacts,
             max_log_chars=context.settings.max_verification_log_chars,
         )
-        self._preflight(issue_text=issue_text, context=context)
+        await run_blocking(self._preflight, issue_text=issue_text, context=context)
         logger.info(
             "Sage solve: started run=%s graph=%s profile=%s "
             "nodes=solver,reviewer models=solver,reviewer",
@@ -155,7 +154,7 @@ class SolveOrchestrator:
                 if solver_outcome is not None:
                     if (
                         solver_outcome.outcome is SolveOutcome.NO_CHANGE
-                        and context.repository.get_changed_files()
+                        and await run_blocking(context.repository.get_changed_files)
                     ):
                         solver_outcome = terminal(
                             SolveOutcome.UNRESOLVED,
@@ -163,7 +162,8 @@ class SolveOrchestrator:
                             calls,
                         )
                     return self._persist_terminal(solver_outcome, context, calls)
-                snapshot = create_candidate_snapshot(
+                snapshot = await run_blocking(
+                    create_candidate_snapshot,
                     repository=context.repository,
                     base_sha=context.prepared_run.base_sha,
                     plan=plans.saved,
@@ -173,7 +173,8 @@ class SolveOrchestrator:
                 artifacts.write_candidate_snapshot(snapshot)
                 verification_pass += 1
                 logger.info("Verifier: started pass=%d", verification_pass)
-                verification = verifier.verify_plan(
+                verification = await run_blocking(
+                    verifier.verify_plan,
                     plans.saved.plan,
                     context.settings,
                     pass_number=verification_pass,
@@ -192,85 +193,69 @@ class SolveOrchestrator:
                     )
                 if verification.status is not VerificationStatus.PASS:
                     fingerprint = verification_fingerprint(verification)
-                    progress = (snapshot.diff_digest, fingerprint)
-                    if progress == prior_progress or not calls.has_time_for_model_call():
+                    findings_json = verification.model_dump_json(indent=2)
+                    stalled_outcome = SolveOutcome.VERIFICATION_FAILED
+                    stalled_summary = "The candidate did not pass required deterministic verification."
+                else:
+                    review_version += 1
+                    review = await calls.measure_agent(
+                        role="reviewer", stage="rereview" if review_version > 1 else "review",
+                        operation=self._reviewer.review(
+                            issue_text=issue_text,
+                            snapshot=snapshot,
+                            verification=verification,
+                            plan=plans.saved,
+                            calls=calls,
+                            rereview=review_version > 1,
+                        ),
+                    )
+                    artifacts.write_review(review, version=review_version)
+                    if review.verdict is ReviewVerdict.PASS:
+                        await run_blocking(
+                            ensure_candidate_unchanged,
+                            repository=context.repository,
+                            base_sha=snapshot.base_sha,
+                            diff_digest=snapshot.diff_digest,
+                        )
+                        final = AgentFinalOutput(
+                            summary=solver_result.summary,
+                            outcome=SolveOutcome.COMPLETED,
+                            remaining_uncertainty=[
+                                *solver_result.remaining_uncertainty,
+                                *verification.uncertainty,
+                                *review.uncertainty,
+                            ],
+                            provenance=calls.provenance(),
+                        )
+                        return self._persist_terminal(final, context, calls)
+
+                    if review.verdict is ReviewVerdict.UNCERTAIN:
                         final = terminal(
-                            SolveOutcome.VERIFICATION_FAILED,
-                            "The candidate did not pass required deterministic verification.",
+                            SolveOutcome.HUMAN_REQUIRED_AFTER_START,
+                            "Independent review could not establish that the candidate is safe.",
                             calls,
                         )
                         return self._persist_terminal(final, context, calls)
-                    prior_progress = progress
-                    solver_result = await calls.measure_agent(
-                        role="solver", stage="solver-repair",
-                        operation=self._solver.run(
-                            stage="solver-repair",
-                            message=build_repair_message(
-                                issue_text=issue_text,
-                                plan_json=plans.saved.model_dump_json(indent=2),
-                                candidate_diff=snapshot.diff,
-                                findings_json=verification.model_dump_json(indent=2),
-                            ),
-                            context=context,
-                            plans=plans,
-                            calls=calls,
-                        ),
-                    )
-                    continue
+                    if review.failure_type not in {
+                        ReviewFailureType.IMPLEMENTATION,
+                        ReviewFailureType.PLANNING,
+                        ReviewFailureType.VERIFICATION,
+                    }:
+                        final = review_failure_terminal(review, calls)
+                        return self._persist_terminal(final, context, calls)
 
-                review_version += 1
-                review = await calls.measure_agent(
-                    role="reviewer", stage="rereview" if review_version > 1 else "review",
-                    operation=self._reviewer.review(
-                        issue_text=issue_text,
-                        snapshot=snapshot,
-                        verification=verification,
-                        plan=plans.saved,
-                        calls=calls,
-                        rereview=review_version > 1,
-                    ),
-                )
-                artifacts.write_review(review, version=review_version)
-                if review.verdict is ReviewVerdict.PASS:
-                    ensure_candidate_unchanged(
-                        repository=context.repository,
-                        base_sha=snapshot.base_sha,
-                        diff_digest=snapshot.diff_digest,
+                    fingerprint = review_fingerprint(review)
+                    findings_json = json.dumps(
+                        [finding.model_dump(mode="json") for finding in review.blocking_findings],
+                        indent=2,
                     )
-                    final = AgentFinalOutput(
-                        summary=solver_result.summary,
-                        outcome=SolveOutcome.COMPLETED,
-                        remaining_uncertainty=[
-                            *solver_result.remaining_uncertainty,
-                            *verification.uncertainty,
-                            *review.uncertainty,
-                        ],
-                        provenance=calls.provenance(),
-                    )
-                    return self._persist_terminal(final, context, calls)
+                    stalled_outcome = SolveOutcome.REVIEW_FAILED
+                    stalled_summary = "Independent review found blocking issues without further progress."
 
-                if review.verdict is ReviewVerdict.UNCERTAIN:
-                    final = terminal(
-                        SolveOutcome.HUMAN_REQUIRED_AFTER_START,
-                        "Independent review could not establish that the candidate is safe.",
-                        calls,
-                    )
-                    return self._persist_terminal(final, context, calls)
-                if review.failure_type not in {
-                    ReviewFailureType.IMPLEMENTATION,
-                    ReviewFailureType.PLANNING,
-                    ReviewFailureType.VERIFICATION,
-                }:
-                    final = review_failure_terminal(review, calls)
-                    return self._persist_terminal(final, context, calls)
-
-                progress = (snapshot.diff_digest, review_fingerprint(review))
+                # Both failure sources start the same fresh repair session at the current candidate.
+                progress = (snapshot.diff_digest, fingerprint)
                 if progress == prior_progress or not calls.has_time_for_model_call():
-                    final = terminal(
-                        SolveOutcome.REVIEW_FAILED,
-                        "Independent review found blocking issues without further progress.",
-                        calls,
-                    )
+                    final = terminal(stalled_outcome, stalled_summary, calls)
                     return self._persist_terminal(final, context, calls)
                 prior_progress = progress
                 solver_result = await calls.measure_agent(
@@ -281,13 +266,7 @@ class SolveOrchestrator:
                             issue_text=issue_text,
                             plan_json=plans.saved.model_dump_json(indent=2),
                             candidate_diff=snapshot.diff,
-                            findings_json=json.dumps(
-                                [
-                                    finding.model_dump(mode="json")
-                                    for finding in review.blocking_findings
-                                ],
-                                indent=2,
-                            ),
+                            findings_json=findings_json,
                         ),
                         context=context,
                         plans=plans,

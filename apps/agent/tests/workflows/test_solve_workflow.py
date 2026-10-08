@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
 
 import pytest
@@ -14,6 +15,7 @@ from sage.domain.retrieval import (
     RetrievalItem,
     RetrievalOutcome,
     RetrievalResult,
+    RetrievalRunArtifact,
     RetrievalStatus,
 )
 from sage.domain.solve import PreparedRun, SolveRequest
@@ -100,6 +102,120 @@ class NoChangeEngine:
         )
 
 
+def test_sandbox_start_does_not_block_other_async_work(tmp_path, monkeypatch):
+    request, prepared, settings = _run_values(tmp_path)
+    monkeypatch.setattr("sage.workflows.solve.prepare_run", lambda *_: prepared)
+    release = threading.Event()
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+
+        class WaitingSandbox(FakeSandbox):
+            def start(self):
+                loop.call_soon_threadsafe(started.set)
+                assert release.wait(2), "Sandbox startup blocked the event loop"
+                super().start()
+
+        sandbox = WaitingSandbox()
+        task = asyncio.create_task(solve_issue(
+            request, SuccessfulEngine(), settings,
+            sandbox_factory=lambda *_: sandbox,
+            repository_factory=lambda *_: FakeRepository(), artifacts=FakeStore(),
+        ))
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            release.set()
+            result = await task
+            assert result.outcome is SolveOutcome.COMPLETED
+            assert sandbox.stopped
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("stage", ["startup", "retrieval", "shutdown"])
+def test_cancellation_drains_resources_before_returning(tmp_path, monkeypatch, stage):
+    request, prepared, settings = _run_values(tmp_path)
+    monkeypatch.setattr("sage.workflows.solve.prepare_run", lambda *_: prepared)
+    release = threading.Event()
+    events = []
+    if stage == "retrieval":
+        request = request.model_copy(update={"index_file": tmp_path / "index.sqlite3"})
+    retrieval = RetrievalRunArtifact(
+        requested_index_file=tmp_path / "index.sqlite3",
+        resolved_index_file=tmp_path / "index.sqlite3",
+        status=RetrievalStatus.NO_MATCH, fallback="normal repository inspection",
+    )
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        entered = asyncio.Event()
+
+        def wait():
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(3)
+
+        class Session:
+            def artifact(self):
+                return retrieval
+
+            def close(self):
+                events.append("retrieval closed")
+
+        def prepare(**kwargs):
+            wait()
+            events.append("retrieval ready")
+            return Session(), retrieval
+
+        monkeypatch.setattr("sage.workflows.solve.prepare_retrieval", prepare)
+
+        class Sandbox(FakeSandbox):
+            def start(self):
+                if stage == "startup":
+                    wait()
+                events.append("started")
+
+            def stop(self):
+                if stage == "shutdown":
+                    wait()
+                events.append("stopped")
+
+        class Engine(SuccessfulEngine):
+            async def solve(self, **kwargs):
+                events.append("model")
+                return await super().solve(**kwargs)
+
+        task = asyncio.create_task(solve_issue(
+            request, Engine(), settings, sandbox_factory=lambda *_: Sandbox(),
+            repository_factory=lambda *_: FakeRepository(),
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=0.02)
+            assert not done
+            assert "stopped" not in events
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert events == {
+                "startup": ["started", "stopped"],
+                "retrieval": ["started", "retrieval ready", "stopped", "retrieval closed"],
+                "shutdown": ["started", "model", "stopped"],
+            }[stage]
+            assert (prepared.run_dir / "workflow-timing.json").is_file()
+            if stage == "retrieval":
+                assert (prepared.run_dir / "repository-retrieval.json").is_file()
+        finally:
+            release.set()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+
 def test_solve_issue_uses_git_results_and_cleans_up(tmp_path: Path, monkeypatch) -> None:
     request, prepared, settings = _run_values(tmp_path)
     monkeypatch.setattr("sage.workflows.solve.prepare_run", lambda *_: prepared)
@@ -179,6 +295,69 @@ def test_solve_issue_cleans_up_after_runtime_failure(tmp_path: Path, monkeypatch
     assert store.duration_ms >= 0
 
 
+@pytest.mark.parametrize("primary_type", [None, AgentRuntimeError, asyncio.CancelledError])
+@pytest.mark.parametrize("failure_stage", ["sandbox", "retrieval-write", "retrieval-close", "timing", "all"])
+def test_cleanup_attempts_every_step_and_preserves_primary_failure(
+    tmp_path, monkeypatch, caplog, primary_type, failure_stage,
+):
+    primary = primary_type("model failed") if primary_type else None
+    request, prepared, settings = _run_values(tmp_path)
+    request = request.model_copy(update={"index_file": tmp_path / "graph.sqlite3"})
+    monkeypatch.setattr("sage.workflows.solve.prepare_run", lambda *_: prepared)
+    events = []
+    cleanup_error = ArtifactError("cleanup failed")
+    monkeypatch.setattr("sage.workflows.solve.log_retrieval", lambda *_: None)
+
+    def step(name):
+        events.append(name)
+        if name == failure_stage or failure_stage == "all":
+            raise cleanup_error
+
+    class Session:
+        def artifact(self):
+            return None
+
+        def close(self):
+            step("retrieval-close")
+
+    class Sandbox(FakeSandbox):
+        def stop(self):
+            step("sandbox")
+
+    class Store(RunArtifacts):
+        def write_retrieval(self, value):
+            if "sandbox" in events:
+                step("retrieval-write")
+
+        def write_workflow_timing(self, duration):
+            step("timing")
+
+    class Engine:
+        async def solve(self, **kwargs):
+            if primary is not None:
+                raise primary
+            return AgentFinalOutput(summary="Fixed.")
+
+    monkeypatch.setattr("sage.workflows.solve.prepare_retrieval", lambda **_: (Session(), None))
+    expected = primary if primary is not None else cleanup_error
+
+    async def run_after_handled_error():
+        try:
+            raise ValueError("Already handled by the caller")
+        except ValueError:
+            return await solve_issue(
+                request, Engine(), settings, artifacts=Store(prepared.run_dir),
+                sandbox_factory=lambda *_: Sandbox(), repository_factory=lambda *_: FakeRepository(),
+            )
+
+    with pytest.raises(type(expected)) as caught:
+        asyncio.run(run_after_handled_error())
+    assert caught.value is expected
+    assert events == ["sandbox", "retrieval-write", "retrieval-close", "timing"]
+    if primary is not None:
+        assert "cleanup" in caplog.text.lower()
+
+
 @pytest.mark.parametrize("error_type", [asyncio.CancelledError, KeyboardInterrupt])
 @pytest.mark.parametrize("write_failure", [False, True])
 def test_interruption_reports_snapshot_before_cleanup_and_propagates(
@@ -238,7 +417,8 @@ def test_interruption_before_model_activity_reports_unknown_usage(tmp_path, monk
     sandbox, reported = InterruptedSandbox(), []
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(solve_issue(request, SuccessfulEngine(), settings,
-            sandbox_factory=lambda *_: sandbox, on_interrupted=reported.append))
+            sandbox_factory=lambda *_: sandbox, repository_factory=lambda *_: object(),
+            on_interrupted=reported.append))
     assert sandbox.stopped
     assert reported[0].provenance is None
 
@@ -557,7 +737,8 @@ def test_preflight_failure_stops_both_modes_before_retrieval_or_model(tmp_path, 
     sandbox, store = MissingPython(), Store()
     with pytest.raises(WorkspaceError, match="before model calls"):
         asyncio.run(solve_issue(request, MustNotRun(), settings,
-            sandbox_factory=lambda *_: sandbox, artifacts=store, retrieval_service=MustNotRun()))
+            sandbox_factory=lambda *_: sandbox, repository_factory=lambda *_: object(),
+            artifacts=store, retrieval_service=MustNotRun()))
     assert sandbox.stopped
     assert store.report["status"] == "unavailable"
     assert store.report["model_calls_started"] is False

@@ -8,7 +8,7 @@ from time import perf_counter
 from typing import Annotated, Any, Literal, NotRequired, TypeVar, TypedDict
 
 from langchain_core.messages import AIMessage, AnyMessage, SystemMessage
-from langchain_core.runnables import Runnable
+from langchain_core.runnables import Runnable, RunnableConfig
 from langchain_core.tools import BaseTool
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
@@ -18,6 +18,7 @@ from langgraph.prebuilt.tool_node import ToolInvocationError
 from pydantic import BaseModel, ValidationError
 
 from sage.errors import AgentRuntimeError, RepositoryError
+from sage.harness.context.run import finish_in_flight
 
 logger = logging.getLogger(__name__)
 
@@ -209,6 +210,13 @@ def build_graph(
         raise ValueError("max_turns must be at least one.")
 
     tool_names = frozenset(tool.name for tool in tools)
+    tool_node = ToolNode(
+        tools, name="tools", handle_tool_errors=_handle_repository_tool_error,
+    )
+
+    async def execute_tools(state: AgentState, config: RunnableConfig) -> dict[str, Any]:
+        # ToolNode offloads synchronous tools; wait for them before releasing a run.
+        return await finish_in_flight(tool_node.ainvoke(state, config=config))
 
     async def route(state: AgentState) -> Route:
         return route_after_agent(
@@ -234,14 +242,7 @@ def build_graph(
             on_model_error=on_model_error,
         ),
     )
-    builder.add_node(
-        "tools",
-        ToolNode(
-            tools,
-            name="tools",
-            handle_tool_errors=_handle_repository_tool_error,
-        ),
-    )
+    builder.add_node("tools", execute_tools)
     builder.add_node("finalize", build_finalize_node(output_schema))
     builder.add_node("turn_limit", build_turn_limit_node(max_turns))
     builder.add_node(

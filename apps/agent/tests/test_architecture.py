@@ -117,6 +117,12 @@ def test_retrieval_has_no_provider_or_jev_dependency() -> None:
         assert not any(module.startswith(forbidden) for module in _sage_imports(path)), path
 
 
+def test_local_workflow_receives_infrastructure_from_composition() -> None:
+    imports = _sage_imports(SOURCE_ROOT / "workflows" / "solve.py")
+    assert "sage.sandbox.docker" not in imports
+    assert "sage.composition" not in imports
+
+
 def test_layers_do_not_reach_back_into_entrypoints_or_outer_workflows() -> None:
     for layer, forbidden in LAYER_FORBIDDEN_IMPORTS.items():
         for path in (SOURCE_ROOT / layer).rglob("*.py"):

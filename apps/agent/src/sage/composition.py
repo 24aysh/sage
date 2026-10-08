@@ -1,5 +1,6 @@
 """Production dependency construction for the single Sage solve architecture."""
 
+from functools import partial
 from pathlib import Path
 
 from langchain_openai import ChatOpenAI
@@ -13,6 +14,28 @@ from sage.orchestration.solve import SolveOrchestrator
 from sage.providers.google import GoogleProvider
 from sage.harness.jev.provider import TypeSafeProvider
 from sage.harness.jev.filter import RelevanceFilter
+from sage.repository.service import Repository
+from sage.sandbox.docker import DockerSandbox
+from sage.workflows.solve import RepositoryFactory, SandboxFactory, SolveRunner, solve_issue
+
+
+def build_solve_runner(
+    *,
+    sandbox_factory: SandboxFactory | None = None,
+    repository_factory: RepositoryFactory | None = None,
+) -> SolveRunner:
+    """Bind infrastructure without loading settings or allocating run resources."""
+    return partial(
+        solve_issue,
+        sandbox_factory=sandbox_factory or (
+            lambda prepared, settings: DockerSandbox(prepared_run=prepared, settings=settings)
+        ),
+        repository_factory=repository_factory or (
+            lambda prepared, sandbox, settings: Repository(
+                workspace_root=prepared.workspace_dir, sandbox=sandbox, settings=settings,
+            )
+        ),
+    )
 
 
 def build_retrieval_service(*, data_root: Path | None = None) -> RepositoryRetrievalService:
