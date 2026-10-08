@@ -145,6 +145,7 @@ Tests mirror owners under `apps/agent/tests/`.
 | Change or question | Start here | Boundary to preserve |
 | --- | --- | --- |
 | Command flags, dispatch, exit policy | `cli/app.py`, `cli/solve.py`, `cli/retrieval.py`, `cli/github.py` | CLI names and installed `sage.cli:main` entrypoint |
+| Local prerequisite diagnostics | `cli/doctor.py`, `config.py` | Reuse typed solve configuration and bounded Docker probes; no API calls |
 | Terminal output | `cli/output.py` | Stable output and redaction |
 | Concrete dependency wiring | `composition.py` | Construct adapters explicitly |
 | Environment/settings | `config.py`, `integrations/github/config.py` | Existing settings loaders; no environment reads in capabilities |
@@ -163,11 +164,58 @@ Tests mirror owners under `apps/agent/tests/`.
 | Run evidence | `artifacts/store.py`, `artifacts/files.py` | Atomic run-scoped writes |
 | GitHub transport/publication | `integrations/github/` | Authorization, credential isolation, creation-only publication |
 | Sandbox | `sandbox/` | Disposable, resource-bounded, network-disabled execution |
-| Web presentation | `apps/web/DESIGN.md` from repository root | Independent of backend solve control |
 
 `domain/` holds typed contracts; `harness/context/run.py` carries run-scoped
 dependencies. Package names describe responsibilities. A generic helper or
 another runtime layer is not needed to connect them.
+
+## Composing and running independent solves
+
+`composition.build_solve_runner()` binds the production Docker and repository
+factories to the existing local workflow. Construction is lazy: every invocation
+creates its own sandbox and repository after preparing its checkout. Both local
+and GitHub entrypoints use this runner. A caller can replace either factory without
+changing resource cleanup, orchestration, candidate guards, or publication policy.
+Factories receive the prepared run and effective settings, including an image
+override from the request; the repository factory also receives that run's sandbox.
+Factories should only construct objects; blocking startup belongs in `Sandbox.start`.
+
+The lower-level `workflows.solve.solve_issue` now requires explicit
+`sandbox_factory` and `repository_factory` arguments. Python callers that previously
+relied on its defaults should use `build_solve_runner()` instead. The shared
+`SolveRunner` protocol describes the callable used by both entrypoints;
+`SolveEngine` remains the narrow orchestration boundary. CLI commands, environment
+variables, and artifact formats are unchanged.
+
+```python
+from sage.composition import build_orchestrator, build_solve_runner
+
+runner = build_solve_runner()  # Optional sandbox_factory / repository_factory overrides.
+orchestrator = build_orchestrator(settings)
+result = await runner(request, orchestrator, settings)
+```
+
+Workspace preparation, sandbox startup/preflight/shutdown, retrieval preparation,
+candidate Git inspection, and deterministic verification run through
+`harness/context/run.py`'s `run_blocking` boundary. The event loop can serve other
+runs while these operations wait on Git or Docker. Trace context follows each
+executor operation; plans, usage, artifacts, retrieval visibility, and repair
+counters remain local to each solve. An orchestrator can serve concurrent runs
+with the same settings in one event loop, provided its injected adapters support
+concurrent calls. Never share a mutable run context or artifact store between runs.
+
+Cancellation drains the active tool or blocking operation before releasing its
+resources, then propagates cancellation. Repeated cancellation cannot skip that
+wait. This includes a full active verification pass; command and provider timeouts
+remain in force. Model requests remain directly cancellable. Operations within one
+candidate stay sequential, preserving plan-before-mutation and verification order.
+
+These boundaries support concurrent embedded solves, not an unbounded job service.
+The embedding caller must bound admitted runs to available Docker resources and
+provider quotas (for example, with an `asyncio.Semaphore`). CPU-heavy indexing does
+not gain parallel CPU throughput from this refactor. The GitHub publication
+controller remains synchronous around its transport calls; separate workers are
+appropriate when scaling that outer lifecycle.
 
 ## Local repository retrieval
 
@@ -216,6 +264,9 @@ inheritance is bounded; package-based or multiple-parent inheritance is unsuppor
 Local `sage solve` has no repository index unless the caller supplies
 `--index-file`. The deprecated `legion-*` Make aliases have been removed; use
 `retrieval-build` and `retrieval-preview` for index construction and inspection.
+The `sage memory` command and `--memory-file` flag remain compatibility aliases.
+`SAGE_LEGION_INITIAL_CONTEXT_CHARS` is a fallback only when
+`SAGE_RETRIEVAL_INITIAL_CONTEXT_CHARS` is absent; the current name takes precedence.
 Accepted GitHub solves always build a fresh SQLite graph under runner temporary
 storage; that database is not cached or uploaded.
 
@@ -310,6 +361,12 @@ reviewed evidence at the accepted base. Host credentials never enter prompts,
 candidate sandbox or uploaded diagnostics. GitHub uploads use a fixed allowlist
 and remove rendered retrieval context.
 
+The local workflow attempts sandbox shutdown, retrieval persistence/close, and
+timing persistence independently. Cleanup errors are logged without replacing an
+active failure or cancellation; if the solve otherwise succeeded, the first
+cleanup error propagates. Docker cleanup also covers an ambiguous or interrupted
+startup, and a failed removal remains eligible for a later explicit stop attempt.
+
 ## Make improvements accumulate
 
 For a new capability, locate its deterministic owner, extend its typed contract,
@@ -320,5 +377,6 @@ the artifact contract and its producer/consumer together.
 Keep the regression demonstrating a failure beside its owner. Share repeated
 fixture setup, not unrelated assertions. Test names describe behavior rather than
 implementation phases. Update this map and the [testing guide](testing.md) in the
-same change. Preserve numbered specifications as historical rationale; the
-[specification index](../specs/README.md) identifies current and superseded records.
+same change. The numbered documents under [specs/](../specs/) retain historical
+design rationale, including references to retired files and architectures.
+This guide, the testing guide, and executable behavior describe the current system.

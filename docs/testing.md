@@ -31,6 +31,63 @@ uv run --project apps/agent python -m compileall -q apps/agent/src
 The optional pinned-reference test skips when no reference checkout is supplied.
 A skip is not a parity certification.
 
+### Composition and concurrent solve lifetimes
+
+The production runner comes from `sage.composition.build_solve_runner()`. Override
+its `sandbox_factory` and/or `repository_factory` to exercise the same workflow
+with local fakes. Each invocation must receive fresh mutable run resources; reuse
+the existing `SolveEngine` boundary for a scripted model-free engine. Direct calls
+to `workflows.solve.solve_issue` require both infrastructure factories explicitly.
+
+```bash
+LANGSMITH_TRACING=false uv run --project apps/agent pytest \
+  apps/agent/tests/test_composition.py apps/agent/tests/test_architecture.py \
+  apps/agent/tests/harness/context/test_run.py \
+  apps/agent/tests/agents/test_loop.py \
+  apps/agent/tests/workflows/test_solve_workflow.py \
+  apps/agent/tests/orchestration/test_solve_orchestrator.py \
+  apps/agent/tests/cli/test_solve_cli.py apps/agent/tests/cli/test_github_cli.py
+```
+
+The tests coordinate threads with events and barriers: slow sandbox startup must
+leave the event loop responsive, two independent verification passes must overlap,
+and cancellation must wait for active tools and sandbox operations before returning.
+They also check repeated cancellation, worker errors, trace-context isolation,
+per-run accounting, lazy factory construction, and the existing SIGINT CLI summary.
+These are deterministic correctness checks, not throughput benchmarks. Custom
+blocking adapters must have their own timeouts: cancellation drains an operation
+and cannot forcibly terminate a Python thread.
+
+### Local configuration diagnostics
+
+After `make setup`, run `make doctor ENV_FILE=.env`. It delegates to `sage doctor`
+and validates with `Settings.from_env()`, including Jev and LangSmith settings.
+It checks tools, Docker reachability and the image without contacting model APIs.
+Boolean values accept `true/1/yes/on` and `false/0/no/off` (case-insensitive,
+with surrounding whitespace ignored); enabled Jev needs `TYPESAFE_API_KEY`,
+and enabled tracing needs a nonblank `LANGSMITH_API_KEY`.
+
+Make's doctor, sandbox, retrieval and run-test recipes source the selected
+shell-format `ENV_FILE` if present. Values in that file override the inherited
+environment. Sandbox recipes choose `SANDBOX_IMAGE` first, then the loaded
+`SAGE_SANDBOX_IMAGE`, then `sage-sandbox:v2`; an empty configured image also uses
+the default in Python. Offline test/publication checks do not load `.env`.
+For direct CLI diagnostics, use:
+
+```bash
+uv run --env-file .env --project apps/agent sage doctor
+uv run --project apps/agent pytest apps/agent/tests/test_config.py \
+  apps/agent/tests/test_makefile.py apps/agent/tests/cli/test_doctor_cli.py
+```
+
+These tests use synthetic credentials and fake Docker probes. To validate the
+package metadata independently of an existing editable install, build the wheel
+through its source distribution into a temporary output directory:
+
+```bash
+uv build --project apps/agent --out-dir /tmp/sage-package-check
+```
+
 ## Jev relevance filter
 
 The pipeline is lexical/graph retrieval → one batched Jev file judgment → bounded
@@ -194,6 +251,13 @@ includes subsequent cleanup, so its duration can exceed the interruption time.
 The partial snapshot deliberately omits candidate diff/changed-file inspection;
 inspect the printed workspace separately if you need to recover unfinished work.
 
+Sandbox shutdown, retrieval persistence/close, and workflow timing are all
+attempted even if one cleanup step fails. Cleanup warnings preserve the original
+failure or cancellation. A cleanup error after an otherwise successful solve is
+still a failure, so missing evidence is not silently accepted. Focused lifecycle
+checks are `apps/agent/tests/workflows/test_solve_workflow.py` and
+`apps/agent/tests/sandbox/test_docker.py`.
+
 The deterministic CLI tests send a real SIGINT in isolated subprocesses with
 fake model/sandbox boundaries; no paid call is needed. Cancellation during
 synchronous work may not be processed until that operation yields. Interruption
@@ -346,6 +410,9 @@ The deprecated `legion-memory`, `legion-retrieve`, `legion-solve`, and
 `clean-legion-memory` Make aliases have been removed. Use the retrieval targets
 above, pass `--index-file` to `sage solve` for a retrieval-enabled solve, and use
 `make clean-retrieval` to clear the local index.
+The `sage memory` and `--memory-file` CLI aliases remain supported, as does
+`SAGE_LEGION_INITIAL_CONTEXT_CHARS` when the current context-budget variable is
+absent. Prefer `SAGE_RETRIEVAL_INITIAL_CONTEXT_CHARS` for new configuration.
 
 Current schema-4 databases remain readable. An older partial schema is rejected
 because the SQLite file is a disposable derivative of committed source: move or
