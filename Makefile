@@ -4,6 +4,7 @@ SHELL := /bin/bash
 
 ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 AGENT_PROJECT := apps/agent
+WEB_PROJECT := apps/web
 DEFAULT_SANDBOX_IMAGE := sage-sandbox:v2
 
 ENV_FILE ?= .env
@@ -34,7 +35,8 @@ REQUIRE_DOCKER = command -v docker >/dev/null 2>&1 || { echo "ERROR: Docker is n
 	compile check graph retrieval-build retrieval-preview \
 	eval-retrieval \
 	run-status run-test \
-	clean-runs clean-retrieval
+	clean-runs clean-retrieval \
+	web-install web-dev web-build web-start
 
 help: ## Show the available commands and variables.
 	@printf '%s\n' 'Sage helper commands' ''
@@ -156,6 +158,18 @@ github-doctor: ## Diagnose the installed GitHub workflow without printing secret
 
 compile: ## Compile all backend Python modules.
 	@cd "$(ROOT_DIR)" && uv run --project "$(AGENT_PROJECT)" python -m compileall -q "$(AGENT_PROJECT)/src"
+
+web-install: ## Install the locked web frontend dependencies.
+	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm ci
+
+web-dev: ## Run the web frontend dev server on http://localhost:3000.
+	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run dev
+
+web-build: ## Type-check and build the production web frontend.
+	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run typecheck && npm run build
+
+web-start: ## Serve the production web build on http://localhost:3000.
+	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run start
 
 check: ## Run all deterministic backend checks.
 	@$(MAKE) --no-print-directory test
