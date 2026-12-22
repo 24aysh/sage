@@ -1,0 +1,177 @@
+/* Landing: hero → pinned statement, both driven by scroll. */
+
+.landing {
+  position: relative;
+  z-index: 1;
+}
+
+/* ---------- Hero ---------- */
+.hero {
+  position: relative;
+  height: 100vh;
+  min-height: 640px;
+}
+
+#h1 {
+  position: absolute;
+  left: var(--gut);
+  top: 21.5vh;
+  font-weight: 400;
+  font-size: clamp(34px, 4.65vw, 70px);
+  line-height: 1.03;
+  letter-spacing: -0.035em;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.trust {
+  position: absolute;
+  left: var(--gut);
+  top: 58vh;
+  font-size: clamp(15px, 1.28vw, 19px);
+  letter-spacing: -0.015em;
+  color: var(--ink-2);
+}
+
+.hero-cta {
+  position: absolute;
+  left: var(--gut);
+  bottom: 7.5vh;
+}
+
+.logos {
+  position: absolute;
+  right: 0;
+  width: 50%;
+  top: 55vh;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+}
+
+.cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #3e4d68;
+}
+
+.cell::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: linear-gradient(180deg, rgba(11, 29, 58, 0.08), rgba(11, 29, 58, 0.05));
+}
+
+.cell:nth-child(n + 5)::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 1px;
+  background: rgba(11, 29, 58, 0.06);
+}
+
+.logos {
+  list-style: none;
+}
+
+.mk {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.mk svg {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+
+/* ---------- Statement ---------- */
+.statement {
+  position: relative;
+  height: 306vh;
+  margin-top: -31vh;
+  pointer-events: none;
+}
+
+.pin {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+}
+
+#stmt {
+  position: absolute;
+  top: 41.5vh;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-weight: 400;
+  font-size: clamp(20px, 2.8vw, 42px);
+  line-height: 1.16;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  white-space: nowrap;
+  will-change: transform;
+}
+
+/* ---------- Phone ---------- */
+@media (max-width: 820px) {
+  #h1 {
+    top: 17vh;
+    font-size: 7.4vw;
+    white-space: normal;
+    right: var(--gut);
+  }
+
+  .trust {
+    top: 44vh;
+  }
+
+  .logos {
+    left: 0;
+    width: 100%;
+    top: 50vh;
+    bottom: 18vh;
+  }
+
+  /* Marks only; the names stay available to screen readers. */
+  .mk span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  #h1 br {
+    display: none;
+  }
+
+  .hero-cta {
+    bottom: 6vh;
+  }
+
+  #stmt {
+    white-space: normal;
+    font-size: 23px;
+    max-width: 15em;
+    margin: 0 auto;
+  }
+
+  #stmt br {
+    display: none;
+  }
+}

@@ -392,6 +392,7 @@ terminal status after interruption.
 │   │   ├── tests/             # Tests mirrored by production responsibility
 │   │   ├── pyproject.toml     # Package metadata and dependency boundaries
 │   │   └── uv.lock            # Locked Python environment
+│   └── web/                   # Next.js landing page and Get Started guide
 ├── docker/sandbox/            # Network-disabled execution image
 ├── docs/
 │   ├── architecture.md        # Detailed ownership and extension guide
