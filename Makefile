@@ -166,7 +166,7 @@ web-dev: ## Run the web frontend dev server on http://localhost:3000.
 	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run dev
 
 web-build: ## Type-check and build the production web frontend.
-	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run typecheck && npm run build
+	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run check
 
 web-start: ## Serve the production web build on http://localhost:3000.
 	@cd "$(ROOT_DIR)/$(WEB_PROJECT)" && npm run start
