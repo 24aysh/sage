@@ -114,6 +114,7 @@
 /* ---------- Guide ---------- */
 .guide {
   margin-top: 110px;
+  scroll-margin-top: 110px;
 }
 
 .guide-head {
@@ -122,42 +123,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-}
-
-.path-switch {
-  display: inline-flex;
-  padding: 4px;
-  gap: 4px;
-  border-radius: 999px;
-  background: #fff;
-  box-shadow:
-    0 1px 0 rgba(11, 29, 58, 0.04),
-    0 10px 30px -18px rgba(11, 29, 58, 0.25),
-    inset 0 0 0 1px rgba(11, 29, 58, 0.06);
-}
-
-.pill-tab {
-  height: 38px;
-  padding: 0 18px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 14px;
-  font-weight: 500;
-  cursor: pointer;
-  transition:
-    background 0.3s var(--ease),
-    color 0.3s var(--ease);
-}
-
-.pill-tab:hover {
-  background: rgba(11, 29, 58, 0.05);
-}
-
-.pill-tab.is-active {
-  background: var(--ink);
-  color: #fff;
 }
 
 .guide-sub {

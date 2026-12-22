@@ -18,6 +18,5 @@ export type NavLink = { label: string; href: string };
 export const NAV_LINKS: readonly NavLink[] = [
   { label: "How it works", href: "/get-started#how-it-works" },
   { label: "GitHub setup", href: "/get-started#github" },
-  { label: "Local CLI", href: "/get-started#local" },
   { label: "Configuration", href: "/get-started#github-configure" },
 ];

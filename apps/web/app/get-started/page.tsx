@@ -7,13 +7,13 @@ import { RestingBowl } from "@/components/RestingBowl";
 import "./get-started.css";
 
 export const metadata: Metadata = {
-  description: "Configure Sage on your repository with GitHub Actions or run it locally from the CLI.",
+  description: "Configure Sage on your repository with GitHub Actions.",
 };
 
 const PIPELINE = [
   {
     title: "Accept the Issue",
-    text: "An exact /sage solve comment, or the local CLI, fixes the Issue and an exact base commit before any model call.",
+    text: "An exact /sage solve comment fixes the Issue and an exact base commit before any model call.",
   },
   {
     title: "Isolate the work",
@@ -33,7 +33,7 @@ const PIPELINE = [
   },
   {
     title: "Publish a draft",
-    text: "Only a passing, unchanged candidate becomes a creation-only branch and draft PR — or a local diff with evidence.",
+    text: "Only a passing, unchanged candidate becomes a creation-only branch and a draft pull request.",
   },
 ];
 

@@ -1,5 +1,5 @@
 /**
- * Builds Sage configuration snippets from the guide's form.
+ * Builds the GitHub workflow configuration snippets from the guide's form.
  *
  * Keys, defaults and validation mirror `.github/workflows/sage.yml`,
  * `.env.example` and `apps/agent/src/sage/config.py`; the backend remains the
@@ -139,13 +139,4 @@ export function secretCommands(form: SageConfigForm): string {
   return requiredSecrets(form)
     .map((name) => `gh secret set ${name}`)
     .join("\n");
-}
-
-/** A local `.env` with empty secret placeholders, readable by both `source` and `uv --env-file`. */
-export function localEnvFile(form: SageConfigForm): string {
-  const secretLines = requiredSecrets(form).map((name) => `${name}=`);
-  const settingLines = settings(form)
-    .filter(([key]) => !key.startsWith("SAGE_GITHUB_"))
-    .map(([key, value]) => (/[\s"{}[\],]/.test(value) && value !== "[]" ? `${key}='${value}'` : `${key}=${value}`));
-  return [...secretLines, ...settingLines].join("\n");
 }

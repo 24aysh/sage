@@ -582,11 +582,11 @@ Live canaries and paid calls remain separate from the offline gate.
   `lib/integrations.ts` (Simple Icons path data; that file lists each source). The hero headline reveals letter by letter on load, and
   the pinned closing statement reveals letter by letter as you scroll
   (`lib/reveal.ts`). The page ends on that statement.
-- `/get-started` walks through the GitHub Actions and local CLI setups. Its
-  configuration builder generates the workflow `env:` block, the matching
-  `gh secret set` commands and a local `.env`. It uses the same keys, defaults
-  and verification-command limits as `.env.example`,
-  `.github/workflows/sage.yml` and `sage/config.py`.
+- `/get-started` walks through installing Sage with GitHub Actions. Its
+  configuration builder generates the workflow `env:` block and the matching
+  `gh secret set` commands. It uses the same keys, defaults and
+  verification-command limits as `.env.example`, `.github/workflows/sage.yml`
+  and `sage/config.py`.
 
 Update `apps/web/lib/sage-config.ts` and `apps/web/lib/site.ts` when those
 settings or the pinned workflow URL change.
@@ -617,8 +617,8 @@ Check by hand:
 3. Hovering any "Get started" button grows its cyan dot into an arrow circle.
 4. At 390px wide the nav links hide, the logo grid shows icons only, and there
    is no horizontal scroll.
-5. On `/get-started`, `#github`, `#local` and step anchors such as
-   `#github-configure` select the matching path and scroll to it.
+5. On `/get-started`, `#how-it-works`, `#github` and step anchors such as
+   `#github-configure` scroll to the matching section.
 6. In the builder, add a check with ID `git-diff-check` or an empty command:
    validation errors replace the generated output. Choosing Jev `shadow`/`on`
    adds `TYPESAFE_API_KEY` to the secrets step; enabling tracing adds
