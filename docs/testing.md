@@ -572,6 +572,58 @@ an efficiency result.
 
 Live canaries and paid calls remain separate from the offline gate.
 
+## Web frontend
+
+`apps/web` is a static Next.js site with two pages:
+
+- `/` is a scroll-driven landing page. A sky-cyan "bowl" glow is drawn every
+  frame into a 96×60 canvas that CSS stretches to the viewport
+  (`lib/bowl.ts`). The logo grid uses the tools' official marks from
+  `lib/integrations.ts` (Simple Icons path data; that file lists each source). The hero headline reveals letter by letter on load, and
+  the pinned closing statement reveals letter by letter as you scroll
+  (`lib/reveal.ts`). The page ends on that statement.
+- `/get-started` walks through the GitHub Actions and local CLI setups. Its
+  configuration builder generates the workflow `env:` block, the matching
+  `gh secret set` commands and a local `.env`. It uses the same keys, defaults
+  and verification-command limits as `.env.example`,
+  `.github/workflows/sage.yml` and `sage/config.py`.
+
+Update `apps/web/lib/sage-config.ts` and `apps/web/lib/site.ts` when those
+settings or the pinned workflow URL change.
+
+Requirements: Node.js 20.9 or newer and npm. The site is independent of the
+Python gate. It makes no API calls and loads no remote assets; the Inter Tight
+font is bundled at build time.
+
+```bash
+make web-install     # npm ci in apps/web
+make web-dev         # dev server on http://localhost:3000
+make web-build       # typecheck, then build; must prerender /, /get-started and /_not-found
+make web-start       # serve the production build on http://localhost:3000
+```
+
+The same scripts run directly from `apps/web` as `npm run dev`, `npm run typecheck`,
+`npm run build` and `npm run start`.
+
+Check by hand:
+
+1. On load, the page starts white, then the glow drops in from the top edge and
+   blooms into a bowl while the headline reveals and the logo grid fades up.
+2. Scrolling deepens the bowl until the screen is solid cyan. The statement
+   rises, pins and reveals. Once about 40% of it is revealed, the navbar's
+   "Get started" pill pops in as a dot, then stretches into a pill. Scrolling
+   back up collapses it again. At the bottom of the page the statement stays
+   pinned, fully revealed, on solid cyan.
+3. Hovering any "Get started" button grows its cyan dot into an arrow circle.
+4. At 390px wide the nav links hide, the logo grid shows icons only, and there
+   is no horizontal scroll.
+5. On `/get-started`, `#github`, `#local` and step anchors such as
+   `#github-configure` select the matching path and scroll to it.
+6. In the builder, add a check with ID `git-diff-check` or an empty command:
+   validation errors replace the generated output. Choosing Jev `shadow`/`on`
+   adds `TYPESAFE_API_KEY` to the secrets step; enabling tracing adds
+   `LANGSMITH_API_KEY`.
+
 ## Read evidence before retrying
 
 Use the [artifact map](architecture.md#evidence-and-failure-diagnosis) to inspect
