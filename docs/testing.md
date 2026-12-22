@@ -598,12 +598,25 @@ font is bundled at build time.
 ```bash
 make web-install     # npm ci in apps/web
 make web-dev         # dev server on http://localhost:3000
-make web-build       # typecheck, then build; must prerender /, /get-started and /_not-found
+make web-build       # npm run check: typecheck, then build
 make web-start       # serve the production build on http://localhost:3000
 ```
 
-The same scripts run directly from `apps/web` as `npm run dev`, `npm run typecheck`,
-`npm run build` and `npm run start`.
+Or run the scripts directly from `apps/web`:
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Development server with hot reload on port 3000 |
+| `npm run build` | Production build into `.next/`; must prerender `/`, `/get-started` and `/_not-found` |
+| `npm run start` | Serve the last production build |
+| `npm run preview` | Build, then serve the result |
+| `npm run typecheck` | `tsc --noEmit` |
+| `npm run check` | Typecheck, then build; the frontend's complete gate |
+| `npm run analyze` | Turbopack bundle analyzer on http://localhost:4000 |
+| `npm run clean` | Delete `.next/` and the TypeScript build cache |
+
+`dev`, `start` and `preview` honour `PORT` (for example `PORT=4000 npm run dev`)
+or a port flag after `--` (`npm run dev -- -p 4000`).
 
 Check by hand:
 
